@@ -52,6 +52,12 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private var moveAxis = 0f
     private var jumpHeld = false
     private var attackHeld = false
+    private var dashTimer = 0f
+    private var dashCooldown = 0f
+    private var checkpointX = 100f
+    private var checkpointReached = false
+    private var comboWindow = 0f
+    private var comboCount = 0
     private val pointers = SparseIntArray()
     private val coins = mutableListOf(
         Coin(430f, 365f), Coin(475f, 330f), Coin(520f, 365f),
@@ -91,7 +97,8 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         private const val RIGHT = 2
         private const val JUMP = 3
         private const val ATTACK = 4
-        private const val PAUSE = 5
+        private const val DASH = 5
+        private const val PAUSE = 6
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -122,15 +129,23 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         elapsed += dt
         attackCooldown = (attackCooldown - dt).coerceAtLeast(0f)
         attackTimer = (attackTimer - dt).coerceAtLeast(0f)
+        dashTimer = (dashTimer - dt).coerceAtLeast(0f)
+        dashCooldown = (dashCooldown - dt).coerceAtLeast(0f)
+        comboWindow = (comboWindow - dt).coerceAtLeast(0f)
+        if (comboWindow <= 0f) comboCount = 0
         hurtTimer = (hurtTimer - dt).coerceAtLeast(0f)
         flashTimer = (flashTimer - dt).coerceAtLeast(0f)
         coyote = if (grounded) 0.11f else (coyote - dt).coerceAtLeast(0f)
         jumpBuffer = (jumpBuffer - dt).coerceAtLeast(0f)
 
-        val targetSpeed = moveAxis * 285f
-        val acceleration = if (grounded) 13f else 7f
-        vx += (targetSpeed - vx) * (1f - exp(-acceleration * dt))
-        if (abs(moveAxis) < .01f && grounded) vx *= .82f
+        val targetSpeed = moveAxis * 310f
+        val acceleration = if (grounded) 15f else 8f
+        if (dashTimer > 0f) {
+            vx = facing * 690f
+        } else {
+            vx += (targetSpeed - vx) * (1f - exp(-acceleration * dt))
+            if (abs(moveAxis) < .01f && grounded) vx *= .84f
+        }
         if (abs(vx) > 8f) facing = if (vx > 0f) 1f else -1f
 
         if (jumpBuffer > 0f && coyote > 0f) {
@@ -180,19 +195,25 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         if (attackTimer > 0f) {
             enemies.forEach { enemy ->
                 if (!enemy.alive || enemy.hurt > 0f || lastHitSerial == attackSerial) return@forEach
-                val dx = (enemy.x - (px + 25f)) * facing
-                val dy = abs((py + 35f) - (groundY - 34f))
-                if (dx in 0f..94f && dy < 78f) {
+                val playerCenterX = px + 25f
+                val playerCenterY = py + 31f
+                val enemyCenterY = groundY - 34f
+                val dx = (enemy.x - playerCenterX) * facing
+                val dy = abs(playerCenterY - enemyCenterY)
+                // A generous, directional sword arc also works while jumping.
+                if (dx in 4f..112f && dy < 82f) {
                     enemy.hp--
-                    enemy.hurt = .24f
+                    enemy.hurt = .30f
+                    comboCount = if (comboWindow > 0f) comboCount + 1 else 1
+                    comboWindow = 1.15f
                     enemy.dir = facing
                     enemy.x += facing * 22f
                     lastHitSerial = attackSerial
                     burst(enemy.x, groundY - 38f, 10, Color.rgb(255, 218, 150))
                     if (enemy.hp <= 0) {
                         enemy.alive = false
-                        score += 50
-                        burst(enemy.x, groundY - 38f, 18, Color.rgb(235, 91, 102))
+                        score += 50 + (comboCount.coerceAtMost(5) * 5)
+                        burst(enemy.x, groundY - 38f, 22, Color.rgb(235, 91, 102))
                     }
                 }
             }
@@ -208,20 +229,33 @@ private class ShadowGameView(activity: Activity) : View(activity) {
             }
             val closeX = abs((px + 25f) - enemy.x) < 43f
             val closeY = abs((py + 35f) - (groundY - 34f)) < 48f
-            if (closeX && closeY && hurtTimer <= 0f) damagePlayer(enemy.x)
+            if (closeX && closeY && hurtTimer <= 0f && dashTimer <= 0f) damagePlayer(enemy.x)
         }
 
         val hitSpike = spikes.any { s ->
             px + 39f > s.left && px + 11f < s.right && py + 62f > s.top + 3f && py + 62f < s.bottom + 8f
         }
-        if (hitSpike && hurtTimer <= 0f) damagePlayer(px)
+        if (hitSpike && hurtTimer <= 0f && dashTimer <= 0f) damagePlayer(px)
+        if (!checkpointReached && px >= 1780f) {
+            checkpointReached = true
+            checkpointX = 1800f
+            burst(checkpointX, groundY - 36f, 22, Color.rgb(116, 224, 190))
+        }
         updateParticles(dt)
         if (px > worldWidth - 115f) won = true
         if (py > 620f) { health = 0; gameOver = true }
     }
 
+    private fun startDash() {
+        if (dashCooldown > 0f) return
+        dashTimer = .20f
+        dashCooldown = .85f
+        hurtTimer = max(hurtTimer, .20f)
+        burst(px + 25f, py + 34f, 14, Color.rgb(115, 205, 230))
+    }
+
     private fun startAttack() {
-        attackTimer = .25f
+        attackTimer = .30f
         attackCooldown = .42f
         attackSerial++
         lastHitSerial = -1
@@ -236,7 +270,20 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         vy = -245f
         grounded = false
         burst(px + 24f, py + 32f, 12, Color.rgb(240, 95, 105))
-        if (health <= 0) gameOver = true
+        if (health <= 0) {
+            if (checkpointReached) {
+                health = 3
+                px = checkpointX
+                py = groundY - 62f
+                vx = 0f
+                vy = 0f
+                camera = (px - 340f).coerceIn(0f, worldWidth - 960f)
+                hurtTimer = 1.4f
+                health = 3
+            } else {
+                gameOver = true
+            }
+        }
     }
 
     private fun burst(x: Float, y: Float, count: Int, color: Int) {
@@ -387,6 +434,16 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         }
         enemies.filter { it.alive }.forEach { drawEnemy(c, it) }
         drawPlayer(c)
+        // Checkpoint shrine.
+        if (checkpointReached) {
+            val cx = 1800f
+            paint.color = Color.rgb(74, 48, 58)
+            c.drawRect(cx - 3f, 340f, cx + 3f, groundY, paint)
+            paint.color = Color.argb(65, 100, 245, 200)
+            c.drawCircle(cx, 320f, 38f + sin(elapsed * 3f) * 4f, paint)
+            paint.color = Color.rgb(124, 226, 190)
+            c.drawCircle(cx, 320f, 7f, paint)
+        }
         // Torii gate marks the end of the stage
         val gx = worldWidth - 155f
         paint.color = Color.rgb(87, 39, 48)
@@ -452,6 +509,11 @@ private class ShadowGameView(activity: Activity) : View(activity) {
             c.drawPath(blade, paint)
             paint.color = Color.rgb(255, 246, 205); paint.strokeWidth = 2.5f
             c.drawLine(12f, 1f, 79f, -39f, paint)
+            paint.color = Color.argb(150, 155, 218, 255)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 5f
+            c.drawArc(RectF(13f, -58f, 112f, 40f), 205f, 105f, false, paint)
+            paint.style = Paint.Style.FILL
             paint.color = Color.rgb(164, 43, 59); c.drawRoundRect(2f, -3f, 18f, 2f, 2f, 2f, paint)
         } else {
             paint.color = Color.rgb(190, 198, 211); c.drawRoundRect(10f, -2f, 35f, 1f, 2f, 2f, paint)
@@ -483,8 +545,15 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         paint.color = Color.argb(100, 255, 255, 255); c.drawRoundRect(310f, 25f, 650f, 31f, 4f, 4f, paint)
         paint.color = Color.rgb(225, 185, 115); c.drawRoundRect(310f, 25f, 310f + 340f * (px / worldWidth), 31f, 4f, 4f, paint)
         paint.color = Color.argb(210, 245, 236, 218); paint.textSize = 12f; paint.textAlign = Paint.Align.CENTER
-        c.drawText("FOREST OF WHISPERS", 480f, 19f, paint)
+        c.drawText("CHAPTER I  •  FOREST OF WHISPERS", 480f, 19f, paint)
         paint.textAlign = Paint.Align.LEFT
+        if (comboWindow > 0f && comboCount > 1) {
+            paint.color = Color.rgb(255, 216, 130)
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 18f
+            c.drawText("${comboCount} HIT COMBO", 480f, 78f, paint)
+            paint.textAlign = Paint.Align.LEFT
+        }
         // pause icon
         paint.color = Color.argb(185, 8, 13, 25); c.drawRoundRect(902f, 18f, 944f, 60f, 11f, 11f, paint)
         paint.color = Color.WHITE; c.drawRect(915f, 29f, 920f, 49f, paint); c.drawRect(926f, 29f, 931f, 49f, paint)
@@ -503,8 +572,15 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private fun drawControls(c: Canvas) {
         drawButton(c, RectF(24f, 438f, 104f, 518f), "‹", pointers.indexOfValue(LEFT) >= 0)
         drawButton(c, RectF(112f, 438f, 192f, 518f), "›", pointers.indexOfValue(RIGHT) >= 0)
+        drawButton(c, RectF(670f, 438f, 750f, 518f), "DASH", dashTimer > 0f)
         drawButton(c, RectF(758f, 438f, 844f, 518f), "JUMP", pointers.indexOfValue(JUMP) >= 0)
         drawButton(c, RectF(854f, 438f, 940f, 518f), "SLASH", pointers.indexOfValue(ATTACK) >= 0)
+        if (dashCooldown > 0f) {
+            paint.color = Color.argb(180, 8, 13, 25)
+            c.drawRoundRect(670f, 522f, 750f, 527f, 3f, 3f, paint)
+            paint.color = Color.rgb(110, 204, 224)
+            c.drawRoundRect(670f, 522f, 670f + 80f * (1f - dashCooldown / .85f), 527f, 3f, 3f, paint)
+        }
     }
 
     private fun drawButton(c: Canvas, r: RectF, label: String, active: Boolean) {
@@ -539,6 +615,8 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private fun resetGame() {
         px = 100f; py = groundY - 62f; vx = 0f; vy = 0f; camera = 0f
         facing = 1f; grounded = true; score = 0; health = 5
+        checkpointX = 100f; checkpointReached = false
+        dashTimer = 0f; dashCooldown = 0f; comboWindow = 0f; comboCount = 0
         coins.forEach { it.taken = false; it.phase = 0f }
         enemies.forEachIndexed { i, e ->
             e.alive = true; e.hp = 2; e.hurt = 0f; e.dir = 1f
@@ -569,6 +647,7 @@ private class ShadowGameView(activity: Activity) : View(activity) {
             x < 205f -> RIGHT
             x >= 850f -> ATTACK
             x >= 750f -> JUMP
+            x >= 660f -> DASH
             else -> 0
         }
     }
@@ -577,6 +656,7 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         when (control) {
             JUMP -> { jumpBuffer = .13f; jumpHeld = true }
             ATTACK -> attackHeld = true
+            DASH -> startDash()
             PAUSE -> if (!gameOver && !won) paused = !paused
         }
     }
