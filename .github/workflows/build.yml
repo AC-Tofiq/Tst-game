@@ -32,21 +32,31 @@ jobs:
         with:
           node-version: '20'
 
-      # Match the SDK command-line tools version on the Ubuntu runner.
-      # setup-android@v3 otherwise defaults to 16.0.
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v4
         with:
-          cmdline-tools-version: 14742923
+          # Accept licenses in the next explicit step so the CI log
+          # cannot stop at an interactive sdkmanager prompt.
+          accept-android-sdk-licenses: false
+          log-accepted-android-sdk-licenses: false
+          packages: ''
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -e
+          printf 'y\\n%.0s' {1..100} | sdkmanager --licenses
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
-          sdkmanager "platform-tools" "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;${ANDROID_BUILD_TOOLS}"
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
 
       - name: Make Gradle launcher executable
         run: chmod +x ./gradlew
