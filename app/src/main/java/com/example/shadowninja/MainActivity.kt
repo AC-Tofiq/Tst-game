@@ -38,6 +38,10 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private var airJumpsRemaining = 1
     private var wallClimbing = false
     private var wallSide = 0f
+    private var wallSliding = false
+    private var hanging = false
+    private var hangWallIndex = -1
+    private var hangTimer = 0f
     private var jumpBuffer = 0f
     private var attackTimer = 0f
     private var attackCooldown = 0f
@@ -82,6 +86,12 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         RectF(1800f, 220f, 1824f, groundY),
         RectF(2410f, 215f, 2434f, groundY),
         RectF(3060f, 225f, 3084f, groundY)
+    )
+    private data class MovingPlatform(val rect: RectF, val baseX: Float, val baseY: Float, val range: Float, val speed: Float, val phase: Float)
+    private val movingPlatforms = listOf(
+        MovingPlatform(RectF(1080f, 300f, 1210f, 318f), 1080f, 300f, 65f, 1.25f, 0f),
+        MovingPlatform(RectF(2220f, 285f, 2350f, 303f), 2220f, 285f, 80f, 1.05f, 1.7f),
+        MovingPlatform(RectF(2860f, 305f, 2990f, 323f), 2860f, 305f, 70f, 1.4f, 3.1f)
     )
     private val spikes = listOf(
         RectF(620f, groundY - 25f, 715f, groundY),
@@ -138,6 +148,14 @@ private class ShadowGameView(activity: Activity) : View(activity) {
 
     private fun update(dt: Float) {
         elapsed += dt
+        movingPlatforms.forEach { mp ->
+            val previousLeft = mp.rect.left
+            val nextLeft = mp.baseX + sin(elapsed * mp.speed + mp.phase) * mp.range
+            mp.rect.offsetTo(nextLeft, mp.baseY + sin(elapsed * mp.speed * 1.35f + mp.phase) * 13f)
+            if (grounded && px + 42f > previousLeft && px + 8f < previousLeft + mp.rect.width() && abs((py + 62f) - mp.rect.top) < 3f) {
+                px += nextLeft - previousLeft
+            }
+        }
         attackCooldown = (attackCooldown - dt).coerceAtLeast(0f)
         attackTimer = (attackTimer - dt).coerceAtLeast(0f)
         dashTimer = (dashTimer - dt).coerceAtLeast(0f)
@@ -194,6 +212,28 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         val oldBottom = py + 62f
         val oldX = px
         val previousGrounded = grounded
+        wallSliding = false
+        if (hanging) {
+            vx = 0f
+            vy = 0f
+            hangTimer += dt
+            if (jumpBuffer > 0f) {
+                // Pull up onto the ledge.
+                val wall = climbWalls.getOrNull(hangWallIndex)
+                if (wall != null) {
+                    px = if (wallSide > 0f) wall.right + 2f else wall.left - 50f
+                    py = wall.top - 62f
+                    vy = -120f
+                }
+                hanging = false
+                wallClimbing = false
+                airJumpsRemaining = 1
+                jumpBuffer = 0f
+            } else if (moveAxis * wallSide < -0.2f || hangTimer > 2.8f) {
+                hanging = false
+                vy = 90f
+            }
+        }
         val proposedX = (px + vx * dt).coerceIn(20f, worldWidth - 80f)
         // Solid side collision against climbable walls.
         var blockedByWall = false
@@ -219,11 +259,30 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         py += vy * dt
         grounded = false
         wallClimbing = false
-        if (blockedByWall && !previousGrounded && moveAxis * wallSide > 0.15f && vy > 0f) {
-            // Hold toward a climbable surface to climb slowly upward.
-            wallClimbing = true
-            vy = -155f
-            py += vy * dt
+        if (blockedByWall && !previousGrounded && !hanging) {
+            if (moveAxis * wallSide > 0.15f && vy > 0f) {
+                // Hold toward a climbable surface to climb slowly upward.
+                wallClimbing = true
+                vy = -155f
+                py += vy * dt
+            } else if (vy > 0f) {
+                // Briefly slide down a contacted wall instead of dropping at full speed.
+                wallSliding = true
+                vy = min(vy, 115f)
+            }
+            // Catch the lip when the ninja reaches the top while holding toward it.
+            val wallIndex = climbWalls.indexOfFirst { wall ->
+                abs((if (wallSide > 0f) wall.left - (px + 42f) else wall.right - (px + 8f))) < 3f &&
+                    py + 8f < wall.top + 24f && py + 58f > wall.top - 8f
+            }
+            if (wallIndex >= 0 && moveAxis * wallSide > 0.15f && vy >= 0f) {
+                hanging = true
+                hangWallIndex = wallIndex
+                hangTimer = 0f
+                wallClimbing = false
+                vy = 0f
+                py = climbWalls[wallIndex].top - 28f
+            }
             burst(px + if (wallSide > 0f) 42f else 8f, py + 48f, 1, Color.rgb(135, 185, 180))
         }
 
@@ -239,6 +298,17 @@ private class ShadowGameView(activity: Activity) : View(activity) {
             val overlaps = px + 42f > platform.left && px + 8f < platform.right
             if (vy >= 0f && oldBottom <= platform.top + 8f && newBottom >= platform.top && overlaps) {
                 py = platform.top - 62f
+                vy = 0f
+                grounded = true
+                airJumpsRemaining = 1
+                wallClimbing = false
+            }
+        }
+        movingPlatforms.forEach { mp ->
+            val top = mp.rect.top
+            val overlaps = px + 42f > mp.rect.left && px + 8f < mp.rect.right
+            if (vy >= 0f && oldBottom <= top + 8f && py + 62f >= top && overlaps) {
+                py = top - 62f
                 vy = 0f
                 grounded = true
                 airJumpsRemaining = 1
@@ -292,10 +362,18 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         enemies.forEach { enemy ->
             if (!enemy.alive) return@forEach
             enemy.hurt = (enemy.hurt - dt).coerceAtLeast(0f)
+            val distanceToPlayer = px + 25f - enemy.x
+            val alert = abs(distanceToPlayer) < 230f
             if (enemy.hurt <= 0f) {
-                enemy.x += enemy.dir * 48f * dt
-                if (enemy.x < enemy.minX) { enemy.x = enemy.minX; enemy.dir = 1f }
-                if (enemy.x > enemy.maxX) { enemy.x = enemy.maxX; enemy.dir = -1f }
+                if (alert) {
+                    // Notice, face and pursue the player, but stay within the patrol zone.
+                    enemy.dir = if (distanceToPlayer >= 0f) 1f else -1f
+                    enemy.x = (enemy.x + enemy.dir * 78f * dt).coerceIn(enemy.minX, enemy.maxX)
+                } else {
+                    enemy.x += enemy.dir * 58f * dt
+                    if (enemy.x < enemy.minX) { enemy.x = enemy.minX; enemy.dir = 1f }
+                    if (enemy.x > enemy.maxX) { enemy.x = enemy.maxX; enemy.dir = -1f }
+                }
             }
             val closeX = abs((px + 25f) - enemy.x) < 43f
             val closeY = abs((py + 35f) - (groundY - 34f)) < 48f
@@ -467,6 +545,15 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     }
 
     private fun drawWorld(c: Canvas) {
+        // Animated moving platforms.
+        movingPlatforms.forEach { mp ->
+            paint.color = Color.rgb(27, 39, 54)
+            c.drawRoundRect(mp.rect, 7f, 7f, paint)
+            paint.color = Color.rgb(115, 173, 157)
+            c.drawRoundRect(mp.rect.left, mp.rect.top, mp.rect.right, mp.rect.top + 5f, 4f, 4f, paint)
+            paint.color = Color.argb(90, 130, 205, 190)
+            c.drawRect(mp.rect.left + 12f, mp.rect.bottom - 4f, mp.rect.right - 12f, mp.rect.bottom - 1f, paint)
+        }
         // Climbable wall silhouettes with highlighted grip edges.
         climbWalls.forEach { wall ->
             paint.color = Color.rgb(38, 52, 58)
@@ -629,7 +716,15 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         paint.color = Color.rgb(225, 185, 115); c.drawRoundRect(310f, 25f, 310f + 340f * (px / worldWidth), 31f, 4f, 4f, paint)
         paint.color = Color.argb(210, 245, 236, 218); paint.textSize = 12f; paint.textAlign = Paint.Align.CENTER
         c.drawText("CHAPTER I  •  FOREST OF WHISPERS", 480f, 19f, paint)
-        if (wallClimbing) {
+        if (hanging) {
+            paint.color = Color.rgb(255, 214, 145)
+            paint.textSize = 14f
+            c.drawText("LEDGE HANG  •  JUMP TO CLIMB UP", 480f, 98f, paint)
+        } else if (wallSliding) {
+            paint.color = Color.rgb(151, 221, 216)
+            paint.textSize = 14f
+            c.drawText("WALL SLIDE", 480f, 98f, paint)
+        } else if (wallClimbing) {
             paint.color = Color.rgb(151, 221, 216)
             paint.textSize = 14f
             c.drawText("WALL CLIMB", 480f, 98f, paint)
@@ -708,6 +803,7 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         px = 100f; py = groundY - 62f; vx = 0f; vy = 0f; camera = 0f
         facing = 1f; grounded = true; score = 0; health = 5
         airJumpsRemaining = 1; wallClimbing = false; wallSide = 0f
+        wallSliding = false; hanging = false; hangWallIndex = -1; hangTimer = 0f
         checkpointX = 100f; checkpointReached = false
         dashTimer = 0f; dashCooldown = 0f; comboWindow = 0f; comboCount = 0
         coins.forEach { it.taken = false; it.phase = 0f }
