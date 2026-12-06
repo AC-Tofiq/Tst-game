@@ -35,6 +35,9 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private var facing = 1f
     private var grounded = true
     private var coyote = 0f
+    private var airJumpsRemaining = 1
+    private var wallClimbing = false
+    private var wallSide = 0f
     private var jumpBuffer = 0f
     private var attackTimer = 0f
     private var attackCooldown = 0f
@@ -71,6 +74,14 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         RectF(350f, 350f, 570f, 372f), RectF(840f, 350f, 1060f, 372f),
         RectF(1400f, 350f, 1620f, 372f), RectF(1990f, 350f, 2210f, 372f),
         RectF(2640f, 350f, 2860f, 372f), RectF(3180f, 345f, 3370f, 367f)
+    )
+    // Tall climbable stone/bamboo walls placed between platform sections.
+    private val climbWalls = listOf(
+        RectF(730f, 225f, 754f, groundY),
+        RectF(1270f, 215f, 1294f, groundY),
+        RectF(1800f, 220f, 1824f, groundY),
+        RectF(2410f, 215f, 2434f, groundY),
+        RectF(3060f, 225f, 3084f, groundY)
     )
     private val spikes = listOf(
         RectF(620f, groundY - 25f, 715f, groundY),
@@ -148,26 +159,80 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         }
         if (abs(vx) > 8f) facing = if (vx > 0f) 1f else -1f
 
-        if (jumpBuffer > 0f && coyote > 0f) {
-            vy = -560f
-            grounded = false
-            coyote = 0f
-            jumpBuffer = 0f
-            burst(px + 25f, py + 58f, 9, Color.rgb(180, 190, 210))
+        if (jumpBuffer > 0f) {
+            when {
+                wallClimbing -> {
+                    // Kick away from the wall and upward.
+                    vx = -wallSide * 330f
+                    vy = -575f
+                    facing = -wallSide
+                    wallClimbing = false
+                    wallSide = 0f
+                    airJumpsRemaining = 1
+                    jumpBuffer = 0f
+                    burst(px + 25f, py + 42f, 13, Color.rgb(150, 215, 235))
+                }
+                grounded || coyote > 0f -> {
+                    vy = -560f
+                    grounded = false
+                    coyote = 0f
+                    airJumpsRemaining = 1
+                    jumpBuffer = 0f
+                    burst(px + 25f, py + 58f, 9, Color.rgb(180, 190, 210))
+                }
+                airJumpsRemaining > 0 -> {
+                    // One mid-air jump per time airborne.
+                    vy = -525f
+                    airJumpsRemaining--
+                    jumpBuffer = 0f
+                    burst(px + 25f, py + 58f, 12, Color.rgb(135, 205, 245))
+                }
+            }
         }
         if (!jumpHeld && vy < -180f) vy *= .94f
 
         val oldBottom = py + 62f
         val oldX = px
-        px = (px + vx * dt).coerceIn(20f, worldWidth - 80f)
+        val previousGrounded = grounded
+        val proposedX = (px + vx * dt).coerceIn(20f, worldWidth - 80f)
+        // Solid side collision against climbable walls.
+        var blockedByWall = false
+        for (wall in climbWalls) {
+            val verticalOverlap = py + 58f > wall.top && py + 8f < wall.bottom
+            val movingRightIntoWall = vx > 0f && px + 42f <= wall.left && proposedX + 42f > wall.left
+            val movingLeftIntoWall = vx < 0f && px + 8f >= wall.right && proposedX + 8f < wall.right
+            if (verticalOverlap && movingRightIntoWall) {
+                px = wall.left - 42f
+                blockedByWall = true
+                wallSide = 1f
+                break
+            } else if (verticalOverlap && movingLeftIntoWall) {
+                px = wall.right - 8f
+                blockedByWall = true
+                wallSide = -1f
+                break
+            }
+        }
+        if (!blockedByWall) px = proposedX
+
         vy = (vy + 1320f * dt).coerceAtMost(900f)
         py += vy * dt
         grounded = false
+        wallClimbing = false
+        if (blockedByWall && !previousGrounded && moveAxis * wallSide > 0.15f && vy > 0f) {
+            // Hold toward a climbable surface to climb slowly upward.
+            wallClimbing = true
+            vy = -155f
+            py += vy * dt
+            burst(px + if (wallSide > 0f) 42f else 8f, py + 48f, 1, Color.rgb(135, 185, 180))
+        }
 
         if (py + 62f >= groundY) {
             py = groundY - 62f
             vy = 0f
             grounded = true
+            airJumpsRemaining = 1
+            wallClimbing = false
         }
         for (platform in platforms) {
             val newBottom = py + 62f
@@ -176,9 +241,14 @@ private class ShadowGameView(activity: Activity) : View(activity) {
                 py = platform.top - 62f
                 vy = 0f
                 grounded = true
+                airJumpsRemaining = 1
+                wallClimbing = false
             }
         }
-        if (grounded) coyote = .11f
+        if (grounded) {
+            coyote = .11f
+            airJumpsRemaining = 1
+        }
 
         camera = (px - 340f).coerceIn(0f, worldWidth - 960f)
 
@@ -397,6 +467,19 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     }
 
     private fun drawWorld(c: Canvas) {
+        // Climbable wall silhouettes with highlighted grip edges.
+        climbWalls.forEach { wall ->
+            paint.color = Color.rgb(38, 52, 58)
+            c.drawRoundRect(wall, 5f, 5f, paint)
+            paint.color = Color.rgb(82, 116, 104)
+            c.drawRect(wall.left, wall.top, wall.left + 4f, wall.bottom, paint)
+            paint.color = Color.rgb(23, 35, 43)
+            for (y in wall.top.toInt()..wall.bottom.toInt() step 28) {
+                c.drawLine(wall.left + 5f, y.toFloat(), wall.right - 4f, y + 8f, paint)
+            }
+            paint.color = Color.rgb(116, 139, 119)
+            c.drawRect(wall.left + 5f, wall.top + 12f, wall.right - 5f, wall.top + 16f, paint)
+        }
         // Ground base with subtle texture
         paint.shader = LinearGradient(0f, groundY, 0f, 540f, Color.rgb(37, 43, 55), Color.rgb(15, 22, 32), Shader.TileMode.CLAMP)
         c.drawRect(0f, groundY, worldWidth, 540f, paint)
@@ -546,6 +629,15 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         paint.color = Color.rgb(225, 185, 115); c.drawRoundRect(310f, 25f, 310f + 340f * (px / worldWidth), 31f, 4f, 4f, paint)
         paint.color = Color.argb(210, 245, 236, 218); paint.textSize = 12f; paint.textAlign = Paint.Align.CENTER
         c.drawText("CHAPTER I  •  FOREST OF WHISPERS", 480f, 19f, paint)
+        if (wallClimbing) {
+            paint.color = Color.rgb(151, 221, 216)
+            paint.textSize = 14f
+            c.drawText("WALL CLIMB", 480f, 98f, paint)
+        } else if (!grounded && airJumpsRemaining == 1) {
+            paint.color = Color.rgb(151, 221, 216)
+            paint.textSize = 12f
+            c.drawText("DOUBLE JUMP READY", 480f, 98f, paint)
+        }
         paint.textAlign = Paint.Align.LEFT
         if (comboWindow > 0f && comboCount > 1) {
             paint.color = Color.rgb(255, 216, 130)
@@ -573,7 +665,7 @@ private class ShadowGameView(activity: Activity) : View(activity) {
         drawButton(c, RectF(24f, 438f, 104f, 518f), "‹", pointers.indexOfValue(LEFT) >= 0)
         drawButton(c, RectF(112f, 438f, 192f, 518f), "›", pointers.indexOfValue(RIGHT) >= 0)
         drawButton(c, RectF(670f, 438f, 750f, 518f), "DASH", dashTimer > 0f)
-        drawButton(c, RectF(758f, 438f, 844f, 518f), "JUMP", pointers.indexOfValue(JUMP) >= 0)
+        drawButton(c, RectF(758f, 438f, 844f, 518f), if (wallClimbing) "CLIMB" else "JUMP", pointers.indexOfValue(JUMP) >= 0)
         drawButton(c, RectF(854f, 438f, 940f, 518f), "SLASH", pointers.indexOfValue(ATTACK) >= 0)
         if (dashCooldown > 0f) {
             paint.color = Color.argb(180, 8, 13, 25)
@@ -615,6 +707,7 @@ private class ShadowGameView(activity: Activity) : View(activity) {
     private fun resetGame() {
         px = 100f; py = groundY - 62f; vx = 0f; vy = 0f; camera = 0f
         facing = 1f; grounded = true; score = 0; health = 5
+        airJumpsRemaining = 1; wallClimbing = false; wallSide = 0f
         checkpointX = 100f; checkpointReached = false
         dashTimer = 0f; dashCooldown = 0f; comboWindow = 0f; comboCount = 0
         coins.forEach { it.taken = false; it.phase = 0f }
